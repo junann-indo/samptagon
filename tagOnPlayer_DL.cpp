@@ -1,4 +1,4 @@
-// Self Nametag with HP & Armor Bar for SA-MP 0.3.DL-R1 (Pure d3d9 + GDI, tanpa d3dx9.h)
+// Self Nametag with HP & Armor Bar for SA-MP 0.3.DL-R1 (Pure d3d9 + Win32 GDI, tanpa d3dx9.h)
 #include <windows.h>
 #include <d3d9.h>
 #include <cstdio>
@@ -80,9 +80,26 @@ void DrawBar(IDirect3DDevice9* dev, float x, float y, float w, float h, float ra
     }
 }
 
+HWND GetGameWindow(IDirect3DDevice9* dev) {
+    IDirect3DSwapChain9* chain = nullptr;
+    HWND hwnd = nullptr;
+    if (SUCCEEDED(dev->GetSwapChain(0, &chain)) && chain) {
+        D3DPRESENT_PARAMETERS pp{};
+        if (SUCCEEDED(chain->GetPresentParameters(&pp))) {
+            hwnd = pp.hDeviceWindow;
+        }
+        chain->Release();
+    }
+    if (!hwnd) hwnd = GetActiveWindow();
+    return hwnd;
+}
+
 void DrawTextGDI(IDirect3DDevice9* dev, int cx, int y, const char* text, COLORREF color) {
-    HDC hdc = nullptr;
-    if (FAILED(dev->GetDC(&hdc)) || !hdc) return;
+    HWND hwnd = GetGameWindow(dev);
+    if (!hwnd) return;
+
+    HDC hdc = GetDC(hwnd);
+    if (!hdc) return;
 
     HFONT hFont = CreateFontA(
         15, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
@@ -96,20 +113,18 @@ void DrawTextGDI(IDirect3DDevice9* dev, int cx, int y, const char* text, COLORRE
     GetTextExtentPoint32A(hdc, text, (int)strlen(text), &sz);
     int x = cx - (sz.cx / 2);
 
-    // Outline hitam
     SetTextColor(hdc, RGB(0, 0, 0));
     const int off[4][2] = { {-1,0}, {1,0}, {0,-1}, {0,1} };
     for (int i = 0; i < 4; ++i) {
         TextOutA(hdc, x + off[i][0], y + off[i][1], text, (int)strlen(text));
     }
 
-    // Teks utama
     SetTextColor(hdc, color);
     TextOutA(hdc, x, y, text, (int)strlen(text));
 
     SelectObject(hdc, oldFont);
     DeleteObject(hFont);
-    dev->ReleaseDC(hdc);
+    ReleaseDC(hwnd, hdc);
 }
 
 DWORD GetLocalPlayerPed() {
@@ -145,7 +160,8 @@ bool GetLocalSampNameAndId(char* outName, size_t maxLen, unsigned short& outId) 
     const char* namePtr = reinterpret_cast<const char*>(pPlayerPool + SAMP_DL::OFFSET_LOCAL_NAME);
     DWORD strLen = *reinterpret_cast<DWORD*>(pPlayerPool + SAMP_DL::OFFSET_LOCAL_NAME + 0x10);
     if (strLen >= 16 && strLen < 32) {
-        namePtr = *reinterpret_cast<const char**>(namePtr);
+        const char* heapPtr = *reinterpret_cast<const char* const*>(namePtr);
+        if (heapPtr) namePtr = heapPtr;
     }
     if (!namePtr) return false;
     strncpy_s(outName, maxLen, namePtr, _TRUNCATE);
