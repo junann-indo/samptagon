@@ -1,18 +1,13 @@
-// Self Nametag with HP & Armor Bar for SA-MP 0.3.DL-R1 (ASI Plugin - Tanpa MoonLoader)
-// Compile: Visual Studio (Release | Win32 / x86) -> Dynamic Library (.dll) -> Rename ke .asi
-// Requirements: DirectX 9 SDK (d3d9.h, d3dx9.h)
-
+// Self Nametag with HP & Armor Bar for SA-MP 0.3.DL-R1 (Pure d3d9 + GDI, tanpa d3dx9.h)
 #include <windows.h>
 #include <d3d9.h>
-#include <d3dx9.h>
 #include <cstdio>
-#include <cmath>
 #include <cstring>
 
 #pragma comment(lib, "d3d9.lib")
-#pragma comment(lib, "d3dx9.lib")
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "gdi32.lib")
 
-// ---------------- KONFIGURASI DEFAULT ----------------
 struct Config {
     bool enabled = true;
     char command[32] = "/tagon";
@@ -23,30 +18,28 @@ struct Config {
     bool showOnlyWhenArmor = true;
 } g_cfg;
 
-// ---------------- OFFSET SA-MP 0.3.DL-R1 ----------------
-// Catatan: Offset ini khusus untuk samp.dll versi 0.3.DL-R1
 namespace SAMP_DL {
-    constexpr DWORD SAMP_INFO_PTR        = 0x2ACA24; // stSAMP*
-    constexpr DWORD FUNC_ADD_CHAT_MSG    = 0x67BE0;
-    constexpr DWORD FUNC_REGISTER_CMD    = 0x691B0;
-    constexpr DWORD OFFSET_POOLS         = 0x3DE;    // stSAMPPools*
-    constexpr DWORD OFFSET_PLAYER_POOL   = 0x8;      // stPlayerPool*
-    constexpr DWORD OFFSET_LOCAL_ID      = 0x2F1C;   // uint16_t sLocalPlayerID
-    constexpr DWORD OFFSET_LOCAL_NAME    = 0x2F22;   // char[24] (std::string SSO / direct)
-    constexpr DWORD OFFSET_REMOTE_INFO   = 0x4;      // (alternatif)
-    constexpr DWORD OFFSET_PLAYER_COLOR  = 0x18F;    // fallback
+    constexpr DWORD SAMP_INFO_PTR       = 0x2ACA24;
+    constexpr DWORD OFFSET_POOLS        = 0x3DE;
+    constexpr DWORD OFFSET_PLAYER_POOL  = 0x8;
+    constexpr DWORD OFFSET_LOCAL_ID     = 0x2F1C;
+    constexpr DWORD OFFSET_LOCAL_NAME   = 0x2F22;
 }
 
-// ---------------- D3D9 GLOBAL ----------------
 using EndScene_t = HRESULT(__stdcall*)(IDirect3DDevice9*);
 using Reset_t    = HRESULT(__stdcall*)(IDirect3DDevice9*, D3DPRESENT_PARAMETERS*);
 
 static EndScene_t oEndScene = nullptr;
 static Reset_t    oReset    = nullptr;
-static ID3DXFont* g_font    = nullptr;
 static DWORD      g_sampBase = 0;
 
-// ---------------- UTIL: BACA INI ----------------
+struct CVector { float x, y, z; };
+
+struct Vertex {
+    float x, y, z, rhw;
+    D3DCOLOR color;
+};
+
 void LoadConfig(HMODULE hMod) {
     char path[MAX_PATH];
     GetModuleFileNameA(hMod, path, MAX_PATH);
@@ -57,22 +50,12 @@ void LoadConfig(HMODULE hMod) {
     g_cfg.enabled = GetPrivateProfileIntA("Settings", "EnabledByDefault", 1, path) != 0;
 }
 
-// ---------------- UTIL: W2S GTA SA ----------------
-struct CVector { float x, y, z; };
-
 bool WorldToScreen(const CVector& world, CVector& screen) {
-    // Fungsi bawaan GTA SA: CSprite::CalcScreenCoors (0x70CE30)
     typedef bool(__cdecl* CalcScreenCoors_t)(const CVector*, CVector*, float*, float*, bool, bool);
     auto CalcScreenCoors = reinterpret_cast<CalcScreenCoors_t>(0x70CE30);
     float w = 0.0f, h = 0.0f;
     return CalcScreenCoors(&world, &screen, &w, &h, true, true);
 }
-
-// ---------------- UTIL: DRAW D3D9 ----------------
-struct Vertex {
-    float x, y, z, rhw;
-    D3DCOLOR color;
-};
 
 void DrawRect(IDirect3DDevice9* dev, float x, float y, float w, float h, D3DCOLOR color) {
     Vertex v[4] = {
@@ -97,25 +80,40 @@ void DrawBar(IDirect3DDevice9* dev, float x, float y, float w, float h, float ra
     }
 }
 
-void DrawTextCentered(float cx, float y, const char* text, D3DCOLOR color) {
-    if (!g_font) return;
-    RECT rc = { (LONG)(cx - 200), (LONG)y, (LONG)(cx + 200), (LONG)(y + 30) };
-    // Outline hitam tipis
-    RECT rcOut = rc;
+void DrawTextGDI(IDirect3DDevice9* dev, int cx, int y, const char* text, COLORREF color) {
+    HDC hdc = nullptr;
+    if (FAILED(dev->GetDC(&hdc)) || !hdc) return;
+
+    HFONT hFont = CreateFontA(
+        15, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, "Arial"
+    );
+    HGDIOBJ oldFont = SelectObject(hdc, hFont);
+    SetBkMode(hdc, TRANSPARENT);
+
+    SIZE sz{};
+    GetTextExtentPoint32A(hdc, text, (int)strlen(text), &sz);
+    int x = cx - (sz.cx / 2);
+
+    // Outline hitam
+    SetTextColor(hdc, RGB(0, 0, 0));
     const int off[4][2] = { {-1,0}, {1,0}, {0,-1}, {0,1} };
     for (int i = 0; i < 4; ++i) {
-        rcOut.left   = rc.left + off[i][0];
-        rcOut.right  = rc.right + off[i][0];
-        rcOut.top    = rc.top + off[i][1];
-        rcOut.bottom = rc.bottom + off[i][1];
-        g_font->DrawTextA(nullptr, text, -1, &rcOut, DT_CENTER | DT_NOCLIP, D3DCOLOR_ARGB(255, 0, 0, 0));
+        TextOutA(hdc, x + off[i][0], y + off[i][1], text, (int)strlen(text));
     }
-    g_font->DrawTextA(nullptr, text, -1, &rc, DT_CENTER | DT_NOCLIP, color);
+
+    // Teks utama
+    SetTextColor(hdc, color);
+    TextOutA(hdc, x, y, text, (int)strlen(text));
+
+    SelectObject(hdc, oldFont);
+    DeleteObject(hFont);
+    dev->ReleaseDC(hdc);
 }
 
-// ---------------- BACA PLAYER PED GTA SA ----------------
 DWORD GetLocalPlayerPed() {
-    return *reinterpret_cast<DWORD*>(0xB6F5F0); // CPlayerPed* (FindPlayerPed)
+    return *reinterpret_cast<DWORD*>(0xB6F5F0);
 }
 
 bool GetPedInfo(DWORD ped, CVector& pos, float& hp, float& armor) {
@@ -134,7 +132,6 @@ bool GetPedInfo(DWORD ped, CVector& pos, float& hp, float& armor) {
     return true;
 }
 
-// ---------------- BACA NAMA & ID DARI SAMP.DL ----------------
 bool GetLocalSampNameAndId(char* outName, size_t maxLen, unsigned short& outId) {
     if (!g_sampBase) return false;
     DWORD pSamp = *reinterpret_cast<DWORD*>(g_sampBase + SAMP_DL::SAMP_INFO_PTR);
@@ -146,7 +143,6 @@ bool GetLocalSampNameAndId(char* outName, size_t maxLen, unsigned short& outId) 
 
     outId = *reinterpret_cast<unsigned short*>(pPlayerPool + SAMP_DL::OFFSET_LOCAL_ID);
     const char* namePtr = reinterpret_cast<const char*>(pPlayerPool + SAMP_DL::OFFSET_LOCAL_NAME);
-    // Support SSO std::string (panjang >= 16 memakai pointer)
     DWORD strLen = *reinterpret_cast<DWORD*>(pPlayerPool + SAMP_DL::OFFSET_LOCAL_NAME + 0x10);
     if (strLen >= 16 && strLen < 32) {
         namePtr = *reinterpret_cast<const char**>(namePtr);
@@ -156,15 +152,7 @@ bool GetLocalSampNameAndId(char* outName, size_t maxLen, unsigned short& outId) 
     return true;
 }
 
-// ---------------- HOOK ENDSCENE ----------------
 HRESULT __stdcall hkEndScene(IDirect3DDevice9* dev) {
-    if (!g_font) {
-        D3DXCreateFontA(dev, 15, 0, FW_BOLD, 1, FALSE, DEFAULT_CHARSET,
-                        OUT_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
-                        "Arial", &g_font);
-    }
-
-    // Toggle sederhana dengan tombol Insert (opsional selain /tagon)
     if (GetAsyncKeyState(VK_INSERT) & 1) {
         g_cfg.enabled = !g_cfg.enabled;
     }
@@ -185,13 +173,9 @@ HRESULT __stdcall hkEndScene(IDirect3DDevice9* dev) {
                     sprintf_s(label, "%s", name);
                 }
 
-                // Gambar teks nama + ID
-                DrawTextCentered(scr.x, scr.y - 26.0f, label, D3DCOLOR_ARGB(255, 255, 255, 255));
-
                 float barX = scr.x - (g_cfg.barWidth / 2.0f);
                 float hpY  = scr.y - 6.0f;
 
-                // Armor bar (di atas HP bar)
                 if (armor > 0.0f || !g_cfg.showOnlyWhenArmor) {
                     float armorY = hpY - g_cfg.barHeight - 2.0f;
                     DrawBar(dev, barX, armorY, g_cfg.barWidth, g_cfg.barHeight, armor / 100.0f,
@@ -200,11 +184,12 @@ HRESULT __stdcall hkEndScene(IDirect3DDevice9* dev) {
                             D3DCOLOR_ARGB(255, 0, 0, 0));
                 }
 
-                // HP bar (merah khas SA-MP)
                 DrawBar(dev, barX, hpY, g_cfg.barWidth, g_cfg.barHeight, hp / 100.0f,
                         D3DCOLOR_ARGB(255, 184, 48, 48),
                         D3DCOLOR_ARGB(255, 74, 18, 18),
                         D3DCOLOR_ARGB(255, 0, 0, 0));
+
+                DrawTextGDI(dev, (int)scr.x, (int)(scr.y - 26.0f), label, RGB(255, 255, 255));
             }
         }
     }
@@ -213,11 +198,9 @@ HRESULT __stdcall hkEndScene(IDirect3DDevice9* dev) {
 }
 
 HRESULT __stdcall hkReset(IDirect3DDevice9* dev, D3DPRESENT_PARAMETERS* pPresentationParameters) {
-    if (g_font) { g_font->Release(); g_font = nullptr; }
     return oReset(dev, pPresentationParameters);
 }
 
-// ---------------- THREAD UTAMA ----------------
 DWORD WINAPI MainThread(LPVOID lpParam) {
     HMODULE hMod = static_cast<HMODULE>(lpParam);
     LoadConfig(hMod);
@@ -227,7 +210,6 @@ DWORD WINAPI MainThread(LPVOID lpParam) {
         Sleep(200);
     }
 
-    // Hook VTable Direct3D9 dari device GTA SA (0xC97C28)
     DWORD pDevice = 0;
     while (!pDevice) {
         pDevice = *reinterpret_cast<DWORD*>(0xC97C28);
