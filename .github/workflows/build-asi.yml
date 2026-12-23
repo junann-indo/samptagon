@@ -1,0 +1,51 @@
+name: Build tagOnPlayer.asi (SA-MP 0.3.DL-R1)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build-asi:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC (x86)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x86
+
+      - name: Locate DirectX SDK (if installed)
+        id: dx
+        shell: pwsh
+        run: |
+          if ($env:DXSDK_DIR -and (Test-Path "$env:DXSDK_DIR\Include\d3dx9.h")) {
+            $inc = "$env:DXSDK_DIR\Include"
+            $lib = "$env:DXSDK_DIR\Lib\x86"
+            echo "inc=$inc" >> $env:GITHUB_OUTPUT
+            echo "lib=$lib" >> $env:GITHUB_OUTPUT
+            echo "HAS_DX=1" >> $env:GITHUB_ENV
+          } else {
+            echo "HAS_DX=0" >> $env:GITHUB_ENV
+          }
+
+      - name: Compile tagOnPlayer_DL.cpp to DLL
+        shell: pwsh
+        run: |
+          $incArgs = @()
+          $libArgs = @()
+          if ($env:HAS_DX -eq "1") {
+            $incArgs += "/I`"$($steps.dx.outputs.inc)`""
+            $libArgs += "/LIBPATH:`"$($steps.dx.outputs.lib)`""
+          }
+          $clArgs = @("/nologo", "/O2", "/EHsc", "/LD", "tagOnPlayer_DL.cpp") + $incArgs + @("/link", "/OUT:tagOnPlayer.asi") + $libArgs + @("d3d9.lib", "user32.lib", "gdi32.lib")
+          & cl.exe @clArgs
+
+      - name: Upload tagOnPlayer.asi artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tagOnPlayer-DL-asi
+          path: tagOnPlayer.asi
